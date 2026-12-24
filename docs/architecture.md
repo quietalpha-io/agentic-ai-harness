@@ -13,7 +13,7 @@ Without a governance layer, an autonomous agent can:
 5. **Escalate privileges** by calling tools that were not intended to be accessible from the specific workflow context.
 6. **Loop indefinitely** if a tool's output triggers further tool calls, consuming resources and potentially amplifying side effects.
 
-The Acme AI Agent Harness is designed to eliminate each of these failure modes through a layered control architecture.
+The harness is designed to reduce each of these risks through layered controls. `threat-model.md` states what remains.
 
 ---
 
@@ -33,7 +33,7 @@ The Acme AI Agent Harness is designed to eliminate each of these failure modes t
 │                                                                    │
 │  ┌─────────────────────────────┐                               │
 │  │  FastAPI (harness/main.py)    │                               │
-│  │  - Auth middleware (future)   │                               │
+│  │  - Bearer tokens and roles    │                               │
 │  │  - Request validation         │                               │
 │  │  - Approval webhook endpoints │                               │
 │  │  - Audit query endpoints      │                               │
@@ -76,16 +76,16 @@ The Acme AI Agent Harness is designed to eliminate each of these failure modes t
 ## Control Surface Description
 
 ### Policy Engine
-The policy engine (`harness/policy_engine.py`) is the first check applied to every user request. It loads rules from `policy/rules.yaml` and evaluates the input text using regex pattern matching with priority ordering. Rules cover prompt injection signatures, financial action keywords, credential exfiltration patterns, and bulk data operations. The first matching rule wins. This approach is intentionally conservative: a false positive (blocking a legitimate request) is far less harmful than a false negative (allowing a malicious request to proceed). The default rule at the end of the priority list is `allow`, ensuring normal requests are not impeded.
+The policy engine (`harness/policy_engine.py`) is the first check applied to every user request. It loads rules from `policy/rules.yaml` and evaluates the input text using regex pattern matching with priority ordering. Rules cover prompt injection signatures, financial action keywords, credential exfiltration patterns, and bulk data operations. The first matching rule wins. A rule can block the request, or hold every tool call in it for approval. The default rule at the end of the priority list is `allow`, ensuring normal requests are not impeded.
 
 ### Tool Registry
 The tool registry (`harness/tool_registry.py`) maintains a YAML-backed dictionary of all tools the agent is permitted to invoke. Every tool call passes through a registry check before execution. If the tool name is not in the registry, it is blocked unconditionally. Each tool definition includes its side-effect class, the required approval level, which credential it uses, and the set of permitted parameter names. This makes the attack surface explicit and auditable: an operator can enumerate exactly what the agent can do by reading `tools/registry.yaml`.
 
 ### Approval Gate
-The approval gate (`harness/approval_gate.py`) enforces the HITL requirement. It maps approval levels to outcomes: tools with `none` approval level are auto-approved (read-only tools), `blocked` tools are always denied, and `sync`/`async` tools must enter the pending queue. In production, pending approvals would be pushed to an external HITL system (Slack, PagerDuty, or a custom dashboard) and execution would block until a decision arrives via the `POST /approvals/{request_id}/decide` webhook.
+The approval gate (`harness/approval_gate.py`) enforces the HITL requirement. It maps approval levels to outcomes: tools with `none` approval level are auto-approved (read-only tools), `blocked` tools are always denied, and `sync`/`async` tools must enter the pending queue. An approver decides through `POST /approvals/{request_id}/decide`. On approval the held call runs with the parameters the approver saw, after a second registry check. The requester cannot approve their own request, and an undecided request expires. In production, pending approvals would be pushed to a system people already watch, such as Slack or PagerDuty.
 
 ### Audit Log
-The audit log (`harness/audit_log.py`) records every significant event to a SQLite database with indexed trace IDs, event types, and timestamps. The schema is append-only by convention (no `UPDATE` or `DELETE` operations). Every policy evaluation, tool call, approval request, approval decision, agent turn, and error is logged with a structured JSON details field. The trace viewer (`observability/trace_viewer.py`) provides CLI access to the audit trail.
+The audit log (`harness/audit_log.py`) records every significant event to a SQLite database with indexed trace IDs, event types, and timestamps. Triggers reject `UPDATE` and `DELETE`, and each event is chained to the last by hash. Every policy evaluation, tool call, approval request, approval decision, agent turn, and error is logged with a structured JSON details field. The trace viewer (`observability/trace_viewer.py`) provides CLI access to the audit trail.
 
 ---
 
@@ -103,6 +103,8 @@ The harness defines three explicit trust boundaries:
 
 ## Credential Scoping Design
 
+This section describes the intended design. The mock tools use no credentials, so the code declares these keys but does not load them.
+
 Each tool in the registry specifies a `scoped_credential_key` — the name of the environment variable that holds that tool's credential. This design enforces least privilege at the tool level: the CRM read tool uses `CRM_READ_TOKEN`, the database write tool uses `DB_WRITE_TOKEN`, and so on. No tool shares credentials with another. In production, these credentials would be retrieved from a secrets manager (e.g., HashiCorp Vault) at runtime and injected into the tool's execution context, rather than being held as long-lived environment variables.
 
 The `payment_transfer` tool has `scoped_credential_key: null` and `required_approval_level: blocked`, which means it is registered for audit visibility but can never be executed and never has credentials loaded.
@@ -113,8 +115,9 @@ The `payment_transfer` tool has `scoped_credential_key: null` and `required_appr
 
 The audit trail is designed for forensic usefulness, not just compliance checkbox ticking. Key design decisions:
 
-- **Immutable by convention**: The audit DB uses `INSERT` only. Application code contains no `UPDATE` or `DELETE` against the audit table. In production, database-level permissions would enforce this.
+- **Tamper-evident**: Database triggers reject `UPDATE` and `DELETE`. Each event stores the hash of the previous one, so later changes show up in `verify_chain()`. Someone with write access to the file could rebuild the whole chain, so copy the head hash to a separate system.
+- **Log first**: A tool's start is logged before it runs. If the log cannot be written, the tool does not run.
 - **Trace IDs**: Every request generates a UUID trace ID. All events within a single agent workflow share this trace ID, making it possible to reconstruct the complete history of any interaction in sequence.
 - **Structured details**: The `details` JSON field contains event-specific structured data (tool name, parameters, result, policy rule matched) enabling programmatic analysis.
 - **Indexed for query performance**: Indexes on `trace_id`, `event_type`, and `timestamp` allow efficient filtering for the trace viewer and audit API endpoints.
-- **Truncation**: User input and tool results are truncated to 500 characters in the audit log to limit the amount of potentially sensitive data retained. Full data is available in application logs at a higher classification level.
+- **Truncation**: User input and tool results are truncated to 500 characters. Tool parameters are kept in full, because the log must show exactly what an approver released.

@@ -1,17 +1,7 @@
 """Tests for the tool registry."""
 from __future__ import annotations
-import os
-import pytest
-
-os.environ.setdefault("TOOL_REGISTRY_PATH", "tools/registry.yaml")
-
-from harness.tool_registry import load_registry, get_tool, is_registered, requires_approval, list_tools
+from harness.tool_registry import get_tool, is_registered, requires_approval, list_tools
 from harness.models import ApprovalLevel, SideEffectClass
-
-
-@pytest.fixture(autouse=True)
-def loaded_registry():
-    load_registry()
 
 
 class TestRegistryLoading:

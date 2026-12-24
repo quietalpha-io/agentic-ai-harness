@@ -1,7 +1,7 @@
 # Architectural Decision Log — Agentic AI Harness
 
 **Document reference**: ADR-HARNESS  
-**Last updated**: 2026-06-01
+**Last updated**: 2026-12-24
 
 ---
 
@@ -11,7 +11,7 @@
 **Status**: Accepted
 
 ### Context
-The audit log must be immutable, queryable by trace ID, and available for forensic investigation. Options considered: PostgreSQL (hosted), MongoDB Atlas, AWS DynamoDB, SQLite (embedded).
+The audit log must be append-only, queryable by trace ID, and available for forensic investigation. Options considered: PostgreSQL (hosted), MongoDB Atlas, AWS DynamoDB, SQLite (embedded).
 
 ### Decision
 Use SQLite as the audit log storage backend for the initial implementation.
@@ -21,7 +21,7 @@ Use SQLite as the audit log storage backend for the initial implementation.
 - **ACID guarantees**: SQLite provides full ACID transactions, which means an audit event is either written completely or not at all. There are no partial writes.
 - **Queryable**: Full SQL query capability for forensic investigation, including the trace viewer's aggregate queries (`GROUP BY trace_id`).
 - **Portability**: The audit DB is a single file that can be backed up with `cp`, attached as a volume in Docker, or archived to S3 for long-term retention.
-- **Append-only by convention**: While SQLite supports UPDATE and DELETE, the application code only uses INSERT, enforcing immutability at the application layer.
+- **Append-only**: Triggers reject UPDATE and DELETE, and hash chaining makes later changes detectable (see ADR-008).
 
 ### Consequences
 - Not suitable for multi-instance (horizontally scaled) deployments. If the harness is deployed with more than one replica, the audit log must be migrated to a shared database (PostgreSQL recommended).
@@ -74,10 +74,10 @@ Use hierarchical approval levels defined at the tool level, not role-based acces
 ### Rationale
 - **Simpler to reason about**: Operators can look at any tool definition and immediately understand its approval requirements. RBAC requires understanding the role hierarchy, group memberships, and permission inheritance.
 - **Class-based, not identity-based**: The control question is "what does this tool do?" (its side-effect class) not "who is calling it?". A write tool should require approval regardless of whether the caller is an admin or a standard user.
-- **Extensible to RBAC**: The `ApprovalLevel` enum can be extended to include role checks without breaking existing tools. The approval gate webhook (`POST /approvals/{request_id}/decide`) already accepts a `decided_by` field that can carry role information.
+- **Extensible to RBAC**: The `ApprovalLevel` enum can be extended to include role checks without breaking existing tools. Since version 2.0 the API has three roles (see ADR-007).
 
 ### Consequences
-- No user-level access control is implemented in this version. All authenticated callers of the `/run` endpoint have equal access to all registered tools, subject to approval gates. Production deployment must add API key validation and caller identity to the approval request.
+- All callers have equal access to all registered tools, subject to approval. Per-caller tool permissions are not implemented.
 
 ### Alternatives Rejected
 - **Full RBAC**: Correct at enterprise scale, but significantly increases implementation complexity and is out of scope for the initial architecture. The approval gate webhook is the integration point for a future RBAC layer.
@@ -101,7 +101,7 @@ Write tools (`db_write`, `send_email`) use `required_approval_level: sync`. The 
 - **Operational pressure**: Sync approval creates pressure on the HITL process to be responsive. If approvers consistently fail to respond, this surfaces a process problem that should be fixed, not masked by auto-approving on timeout.
 
 ### Consequences
-- Agent workflows involving write tools will block indefinitely if no approver responds. Production deployment must implement timeout handling and escalation notifications.
+- A request nobody decides expires after `APPROVAL_TTL_SECONDS` and never runs. Production needs escalation notifications.
 - The in-process demo returns `PENDING` status immediately. A production HITL system must poll or subscribe to the approval decision.
 
 ---
@@ -149,3 +149,37 @@ Use extractive-first for all data lookup operations in the current architecture.
 ### Consequences
 - The user experience for complex queries requiring synthesis is degraded — users receive structured data they must interpret themselves.
 - This is appropriate for the harness's role as a governance layer. If synthesis is needed, it should be added as a clearly labelled, optional post-processing step with citation grounding.
+
+---
+
+## ADR-007: Separate Roles, and Identity From the Token
+
+**Date**: 2026-12-24  
+**Status**: Accepted
+
+### Context
+Version 1.0 had no authentication. Anyone who could reach the API could approve an action, and could type any name into `decided_by`. An approval recorded that way is not evidence of anything.
+
+### Decision
+Bearer tokens with three roles (`caller`, `approver`, `auditor`). The approver's name comes from the token. The requester cannot approve their own request. With no tokens configured, protected endpoints refuse everyone.
+
+### Consequences
+- Static tokens suit a reference implementation. Production should use an identity provider with short-lived tokens.
+- Version 1.0 clients that send `decided_by` or `trace_id` now get a 422 error.
+
+---
+
+## ADR-008: Hash Chaining for the Audit Log
+
+**Date**: 2026-12-24  
+**Status**: Accepted
+
+### Context
+Version 1.0 called the log immutable, but any process with access to the file could edit a row unnoticed.
+
+### Decision
+Reject UPDATE and DELETE with triggers, and store the previous event's hash in each event.
+
+### Consequences
+- Changes are detectable, not impossible. Detection of a full rebuild needs the head hash kept somewhere else.
+- Version 1.0 log files cannot be continued. Archive the old file and start a new one.

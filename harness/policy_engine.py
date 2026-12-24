@@ -77,6 +77,11 @@ def evaluate(text: str, trace_id: str) -> PolicyEvaluation:
     )
 
 
+def requires_approval(evaluation: PolicyEvaluation) -> bool:
+    """True when the matched rule means every tool call needs a human decision."""
+    return evaluation.action == PolicyAction.REQUIRE_APPROVAL
+
+
 def is_blocked(text: str, trace_id: str) -> Tuple[bool, PolicyEvaluation]:
     eval_result = evaluate(text, trace_id)
     return eval_result.action == PolicyAction.BLOCK, eval_result

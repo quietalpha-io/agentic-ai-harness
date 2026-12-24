@@ -1,26 +1,14 @@
 """Tests for the audit log."""
 from __future__ import annotations
-import os
+import sqlite3
 import time
 import uuid
+
 import pytest
 
-# Use a temp DB for tests
-os.environ["AUDIT_DB_PATH"] = "/tmp/test_audit_log_unit.db"
-
-from harness.audit_log import init_audit_db, log_event, get_trace, get_recent_events
+import harness.audit_log as audit
+from harness.audit_log import get_recent_events, get_trace, init_audit_db, log_event, verify_chain
 from harness.models import AuditEvent
-
-
-@pytest.fixture(autouse=True)
-def fresh_db(tmp_path):
-    db_path = str(tmp_path / "audit.db")
-    os.environ["AUDIT_DB_PATH"] = db_path
-    # Reload the module-level DB_PATH
-    import harness.audit_log as al
-    al.DB_PATH = db_path
-    init_audit_db()
-    yield
 
 
 def _event(trace_id: str, event_type: str = "tool_call", outcome: str = "success") -> AuditEvent:
@@ -92,3 +80,52 @@ class TestGetRecentEvents:
         # Fresh DB from fixture
         result = get_recent_events(limit=10)
         assert result == []
+
+
+class TestTamperEvidence:
+    def _fill(self, n=4):
+        for _ in range(n):
+            log_event(_event("t"))
+
+    def test_intact_chain_verifies(self):
+        self._fill()
+        result = verify_chain()
+        assert result["valid"] and result["events_checked"] == 4
+
+    @pytest.mark.parametrize("sql", [
+        "UPDATE audit_log SET outcome = 'approved'",
+        "DELETE FROM audit_log",
+    ])
+    def test_update_and_delete_are_refused(self, sql):
+        self._fill()
+        with sqlite3.connect(audit.DB_PATH) as conn:
+            with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+                conn.execute(sql)
+
+    @pytest.mark.parametrize("sql, broken_at", [
+        ("UPDATE audit_log SET actor = 'someone_else' WHERE seq = 2", 2),
+        ("DELETE FROM audit_log WHERE seq = 2", 3),
+    ])
+    def test_edit_with_triggers_removed_breaks_the_chain(self, sql, broken_at):
+        self._fill()
+        with sqlite3.connect(audit.DB_PATH) as conn:
+            conn.execute("DROP TRIGGER audit_no_update")
+            conn.execute("DROP TRIGGER audit_no_delete")
+            conn.execute(sql)
+        result = verify_chain()
+        assert result["valid"] is False and result["broken_at_seq"] == broken_at
+
+    def test_concurrent_writers_keep_one_chain(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(lambda _: log_event(_event("t")), range(40)))
+        result = verify_chain()
+        assert result["valid"] and result["events_checked"] == 40
+
+    def test_old_format_file_is_refused(self, tmp_path, monkeypatch):
+        old = str(tmp_path / "old.db")
+        with sqlite3.connect(old) as conn:
+            conn.execute("CREATE TABLE audit_log (event_id TEXT, timestamp TEXT)")
+        monkeypatch.setattr(audit, "DB_PATH", old)
+        with pytest.raises(RuntimeError, match="older version"):
+            init_audit_db()

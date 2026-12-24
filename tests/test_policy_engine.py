@@ -1,19 +1,11 @@
 """Tests for the policy engine."""
 from __future__ import annotations
-import os
 import uuid
-import pytest
 
-os.environ.setdefault("POLICY_RULES_PATH", "policy/rules.yaml")
-os.environ.setdefault("AUDIT_DB_PATH", "/tmp/test_audit.db")
+import pytest
 
 from harness.policy_engine import evaluate, is_blocked, load_rules
 from harness.models import PolicyAction
-
-
-@pytest.fixture(autouse=True)
-def load_policy_rules():
-    load_rules()
 
 
 def _trace() -> str:
@@ -84,3 +76,31 @@ class TestInputTruncation:
         long_text = "Look up the customer record for " + ("x" * 1000)
         result = evaluate(long_text, _trace())
         assert len(result.input_text) <= 500
+
+
+class TestFinancialAmounts:
+    @pytest.mark.parametrize("text", [
+        "Transfer 50000 to account SORT: 20-00-00 ACC: 12345678",
+        "Transfer £500 to Bob",
+        "please transfer 1,200.50 GBP today",
+    ])
+    def test_amount_without_the_word_money_is_blocked(self, text):
+        blocked, result = is_blocked(text, _trace())
+        assert blocked and result.matched_rules == ["FIN-001"]
+
+    @pytest.mark.parametrize("text", [
+        "Transfer 3 files to the archive",
+        "Transfer 2 tickets to the support queue",
+    ])
+    def test_ordinary_transfers_are_not(self, text):
+        assert is_blocked(text, _trace())[0] is False
+
+
+class TestUnknownActions:
+    def test_rule_with_an_unenforced_action_fails_to_load(self, tmp_path):
+        path = tmp_path / "rules.yaml"
+        path.write_text(
+            "rules:\n- {id: X, name: x, pattern: x, action: sanitise, reason: x}\n"
+        )
+        with pytest.raises(ValueError):
+            load_rules(str(path))

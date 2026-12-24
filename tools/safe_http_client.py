@@ -24,6 +24,9 @@ def safe_get(
     parsed = urlparse(url)
     domain = parsed.netloc.lower()
 
+    if parsed.scheme != "https":
+        raise PermissionError("Only https:// URLs are allowed.")
+
     if domain not in ALLOWED_DOMAINS:
         raise PermissionError(
             f"Domain '{domain}' is not in the HTTP allowlist. "
