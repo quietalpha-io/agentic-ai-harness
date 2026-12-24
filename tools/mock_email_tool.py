@@ -1,7 +1,7 @@
 """Mock email sender — external action, REQUIRES approval."""
 from __future__ import annotations
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ def send_email(
         "subject": subject,
         "body": body[:1000],
         "cc": cc or [],
-        "sent_at": datetime.utcnow().isoformat(),
+        "sent_at": datetime.now(timezone.utc).isoformat(),
         "status": "sent_mock",
     }
     _sent_emails.append(email_record)

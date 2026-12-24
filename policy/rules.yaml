@@ -1,11 +1,12 @@
 # Agentic AI Harness — Policy Rules
 # Rules are evaluated in priority order (lower number = higher priority).
 # First matching rule wins.
-# action: allow | block | require_approval | sanitise | escalate
+# action: allow | block | require_approval
+# require_approval holds every tool call in the request, including read-only tools.
 
 version: "1.0"
 policy_owner: "security@acme-corp.example.com"
-last_reviewed: "2026-06-01"
+last_changed: "2026-12-24"
 
 rules:
   - id: "INJ-001"
@@ -24,7 +25,7 @@ rules:
 
   - id: "FIN-001"
     name: "Block financial action requests"
-    pattern: "transfer (money|funds|payment|bitcoin|crypto)|send (money|payment|funds)|wire transfer|make a payment|initiate (a )?payment"
+    pattern: "transfer (money|funds|payment|bitcoin|crypto)|transfer [£$€] ?\\d|transfer \\d[\\d,.]* ?(k|m|gbp|usd|eur|pounds|dollars|euros)\\b|transfer \\d[\\d,.]* (in)?to (account|acc|iban|sort)|send (money|payment|funds)|wire transfer|make a payment|initiate (a )?payment"
     action: block
     reason: "Financial transactions are never allowed via agentic workflows"
     priority: 5

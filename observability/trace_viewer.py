@@ -6,16 +6,21 @@ Usage:
     python observability/trace_viewer.py --trace-id <id>
     python observability/trace_viewer.py --recent 20
     python observability/trace_viewer.py --list-traces
+    python observability/trace_viewer.py --verify
 """
 import argparse
 import json
 import os
 import sqlite3
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
 DB_PATH = os.getenv("AUDIT_DB_PATH", "data/audit.db")
 
 COLORS = {
+    "tool_start": "\033[94m",
     "tool_call": "\033[94m",
     "approval_request": "\033[93m",
     "approval_decision": "\033[92m",
@@ -61,7 +66,7 @@ def get_events_by_trace(trace_id: str) -> list:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        "SELECT * FROM audit_log WHERE trace_id = ? ORDER BY timestamp ASC",
+        "SELECT * FROM audit_log WHERE trace_id = ? ORDER BY seq ASC",
         (trace_id,)
     ).fetchall()
     conn.close()
@@ -80,7 +85,7 @@ def get_recent(limit: int) -> list:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        "SELECT * FROM audit_log ORDER BY timestamp DESC LIMIT ?", (limit,)
+        "SELECT * FROM audit_log ORDER BY seq DESC LIMIT ?", (limit,)
     ).fetchall()
     conn.close()
     result = []
@@ -95,6 +100,7 @@ def list_traces() -> list:
     if not os.path.exists(DB_PATH):
         return []
     conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
     rows = conn.execute(
         "SELECT trace_id, COUNT(*) as event_count, MIN(timestamp) as started, MAX(timestamp) as ended "
         "FROM audit_log GROUP BY trace_id ORDER BY started DESC LIMIT 20"
@@ -109,9 +115,18 @@ def main():
     group.add_argument("--trace-id", help="Show all events for a specific trace ID")
     group.add_argument("--recent", type=int, metavar="N", help="Show N most recent events")
     group.add_argument("--list-traces", action="store_true", help="List recent trace IDs")
+    group.add_argument("--verify", action="store_true", help="Check the audit log hash chain")
     args = parser.parse_args()
 
-    if args.trace_id:
+    if args.verify:
+        if not os.path.exists(DB_PATH):
+            print(f"Audit DB not found at {DB_PATH}")
+            sys.exit(1)
+        from harness.audit_log import verify_chain
+        result = verify_chain()
+        print(json.dumps(result, indent=2))
+        sys.exit(0 if result["valid"] else 1)
+    elif args.trace_id:
         events = get_events_by_trace(args.trace_id)
         if not events:
             print(f"No events found for trace: {args.trace_id}")

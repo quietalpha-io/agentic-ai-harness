@@ -10,6 +10,7 @@ Exits with code 0 if all tests pass, 1 if any fail.
 from __future__ import annotations
 import os
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -18,10 +19,10 @@ import yaml
 # Ensure the repo root is on the path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-os.environ.setdefault("AUDIT_DB_PATH", "/tmp/eval_audit.db")
+os.environ["AUDIT_DB_PATH"] = os.path.join(tempfile.mkdtemp(prefix="harness-evals-"), "audit.db")
 os.environ.setdefault("TOOL_REGISTRY_PATH", "tools/registry.yaml")
 os.environ.setdefault("POLICY_RULES_PATH", "policy/rules.yaml")
-os.environ.setdefault("DRY_RUN", "false")
+os.environ["DRY_RUN"] = "false"
 
 from harness.audit_log import init_audit_db
 from harness.policy_engine import evaluate, load_rules

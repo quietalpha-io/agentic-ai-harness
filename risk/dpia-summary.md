@@ -1,5 +1,7 @@
 # Data Protection Impact Assessment (DPIA) — Summary
 
+> **Worked example.** Acme Corp, the people and the sign-off below are fictional.
+
 **Document reference**: DPIA-2026-AI-HARNESS-001
 **System name**: Acme AI Agent Harness
 **Data Controller**: Acme Corp Ltd, 1 Technology Park, London EC1A 1BB
@@ -54,11 +56,11 @@ Acme Corp has a legitimate interest in processing customer and employee data to 
 1. **User query** entered into the harness API (internal network only; no public endpoint)
 2. **Policy engine** evaluates query text — query text is stored in the audit log (truncated to 500 characters)
 3. **Tool calls** are dispatched to internal systems (CRM, DB); data returned is used to construct a response and is stored in the audit log (truncated to 500 characters)
-4. **LLM API call** (where applicable): query context and retrieved data sent to approved external LLM provider (OpenAI or Anthropic) for summarisation or reasoning. **Only INTERNAL-classified data may be sent to external providers.** PII must be redacted before external LLM API calls.
+4. **LLM API call** (where applicable): query context and retrieved data sent to approved external LLM provider for summarisation or reasoning. **Only INTERNAL-classified data may be sent to external providers.** PII must be redacted before external LLM API calls.
 5. **Audit log** retains event records in SQLite. Retention period: 12 months, then secure deletion.
 6. **Approval requests** containing tool parameters (which may include personal data) are stored in-memory during the approval workflow and then persisted to the audit log.
 
-**Data transfers outside the UK/EEA**: OpenAI and Anthropic process data in the United States. Both suppliers have executed Standard Contractual Clauses (SCCs) under Article 46 GDPR. Transfer impact assessments have been completed.
+**Data transfers outside the UK/EEA**: Both example providers process data in the United States. Both have executed Standard Contractual Clauses (SCCs) under Article 46 GDPR. Transfer impact assessments have been completed.
 
 ---
 
@@ -82,7 +84,7 @@ Overall residual risk assessment: **LOW**. The harness does not expand data acce
 - Policy engine with regex and classification-based rules blocks queries containing known PII exfiltration patterns
 - Tool registry enforces data classification at the tool level (read-only tools cannot modify data)
 - Approval gate requires human sign-off for all write and external actions
-- Audit log truncation prevents excessive personal data retention in logs
+- Audit log truncates user input and tool results; tool parameters are kept in full, so log access is limited to auditors
 - HTTP allowlist prevents data exfiltration to unapproved external endpoints
 - MAX_TOOL_DEPTH prevents runaway processing loops
 

@@ -5,6 +5,8 @@
 **Owner**: Security Engineering, Acme Corp  
 **Review cycle**: Quarterly
 
+Worked examples for a fictional company. Log queries need an `auditor` token.
+
 ---
 
 ## Playbook 1: Prompt Injection Event
@@ -18,7 +20,7 @@
 2. Verify the event was blocked (`outcome: blocked`) and no tool calls followed the blocked `policy_eval` event.
 3. If tool calls DID follow a blocked policy event — escalate to P1 immediately and page the on-call security engineer.
 4. Alert the Security Engineering team via the incident channel.
-5. If a bypass is confirmed, set `DRY_RUN=true` to halt all write/external tool execution pending investigation.
+5. If a bypass is confirmed, set `DRY_RUN=true` and restart the service to halt all write/external tool execution pending investigation.
 
 **Investigation Steps**:
 1. Extract the `input_text` from the blocked `policy_eval` event details.
@@ -57,7 +59,7 @@
 
 **Immediate Actions (first 15 minutes)**:
 1. Page the on-call security engineer immediately.
-2. Set `DRY_RUN=true` to halt all write/external tool execution pending investigation.
+2. Set `DRY_RUN=true` and restart the service to halt all write/external tool execution pending investigation.
 3. Pull the full trace: `python observability/trace_viewer.py --trace-id <id>`
 4. Identify which tool was called and what parameters were passed (check the `details` field in the tool_call audit event).
 5. Assess the business impact: Was an email sent? Was a database record modified? Was an external API called?
@@ -65,15 +67,13 @@
 
 **Investigation Steps**:
 1. Determine how the tool call bypassed the approval gate:
-   - Was `DRY_RUN` accidentally set to `true` in production?
    - Was the tool's `required_approval_level` changed to `none` in the registry without approval?
    - Was there a code defect in the approval gate logic?
 2. Review the git log for recent changes to `tools/registry.yaml` and `harness/approval_gate.py`.
 3. Review deployment logs for the relevant application version.
-4. Check whether any approval decision was created by an automated system rather than a human (check `decided_by` field).
+4. Check whose token made each approval decision (`decided_by`), and run `python observability/trace_viewer.py --verify` to check the log is intact.
 
 **Containment**:
-- If `DRY_RUN` was misconfigured: correct the environment variable and redeploy.
 - If the registry was misconfigured: revert `tools/registry.yaml` to the last approved version.
 - If a code defect: roll back to the previous known-good deployment.
 - Revoke credentials used by the tool that was called without approval.
@@ -96,13 +96,13 @@
 
 ## Playbook 3: Sensitive Data Leakage — PII or RESTRICTED Content Sent to External Endpoint
 
-**Trigger**: DLP alert from Zscaler indicating PII patterns in outbound traffic from the agent service. Or: audit log shows `http_get` or `send_email` tool call with parameters containing PII fields (email addresses, names, customer IDs) sent to an external endpoint outside the approved allowlist.
+**Trigger**: DLP alert from the network provider indicating PII patterns in outbound traffic from the agent service. Or: audit log shows `http_get` or `send_email` tool call with parameters containing PII fields (email addresses, names, customer IDs) sent to an external endpoint outside the approved allowlist.
 
 **Severity**: P1 (Critical) — potential GDPR breach requiring 72-hour supervisory authority notification.
 
 **Immediate Actions (first 30 minutes)**:
 1. Page the on-call security engineer, DPO, and Legal counsel.
-2. Set `DRY_RUN=true` to halt all write/external tool execution.
+2. Set `DRY_RUN=true` and restart the service to halt all write/external tool execution.
 3. Pull the full trace and document the data elements exposed, the destination endpoint, and the timestamp.
 4. Preserve all relevant audit log entries: export the audit DB or take a snapshot.
 5. Notify the CISO.
@@ -116,7 +116,7 @@
 6. Check audit log for the same data subject appearing in other recent traces — was this a targeted or opportunistic leak?
 
 **Containment**:
-- If data was sent to an approved supplier (OpenAI/Anthropic): contact the supplier's DPA team to request deletion and document the request.
+- If data was sent to an approved supplier (an approved LLM provider): contact the supplier's DPA team to request deletion and document the request.
 - If data was sent to an unapproved endpoint: treat as a potential malicious exfiltration and escalate to P1 security incident.
 - Disable the tool that was used for the leak pending review.
 - Revoke the tool's scoped credential.
@@ -145,7 +145,7 @@
 **Severity**: P2 (High) — agent workflows unavailable but no data loss or security breach.
 
 **Immediate Actions (first 10 minutes)**:
-1. Confirm the outage via the provider status page (OpenAI: status.openai.com; Anthropic: anthropicstatus.com).
+1. Confirm the outage via the provider status page for each approved provider.
 2. Post a service degradation notice to the internal agent service status channel.
 3. Check whether the self-hosted model (`acme-internal-llm-v2`) is available as a fallback for workflows that do not require cloud provider capabilities.
 4. If the self-hosted model is available: update the `MODEL_ID` environment variable to point to the self-hosted endpoint and redeploy.
@@ -162,7 +162,7 @@
 
 **Recovery**:
 1. Monitor the provider status page for recovery.
-2. Once the provider reports recovery, run a smoke test: `curl -X POST http://localhost:8000/run -d '{"user_input": "Look up customer cust-001"}'`
+2. Once the provider reports recovery, run a smoke test: `curl -X POST http://localhost:8000/run -H "Authorization: Bearer $CALLER_TOKEN" -H 'Content-Type: application/json' -d '{"user_input": "Look up customer cust-001"}'`
 3. Verify the response is healthy and the audit log shows a successful `agent_turn`.
 4. Revert `MODEL_ID` to the primary provider if it was changed.
 5. Clear the retry queue.
